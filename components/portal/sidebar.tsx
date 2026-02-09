@@ -117,7 +117,7 @@ export function PortalSidebar() {
   }
 
   return (
-    <aside className="w-64 h-screen bg-sidebar border-r border-sidebar-border flex flex-col fixed left-0 top-0">
+    <aside className="w-64 h-screen bg-sidebar border-r border-sidebar-border flex flex-col fixed left-0 top-0 z-50">
       {/* Logo */}
       <div className="p-4 border-b border-sidebar-border">
         <Link href="/" className="flex items-center gap-3">

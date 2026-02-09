@@ -791,7 +791,7 @@ export default function StoreIntelligencePage() {
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-[9px] text-muted-foreground">낮음</span>
-                  <div className="flex-1 h-2 rounded-full bg-gradient-to-r from-emerald-500 via-yellow-500 to-red-500" />
+                  <div className="flex-1 h-2 rounded-full bg-linear-to-r from-emerald-500 via-yellow-500 to-red-500" />
                   <span className="text-[9px] text-muted-foreground">높음</span>
                 </div>
               </div>

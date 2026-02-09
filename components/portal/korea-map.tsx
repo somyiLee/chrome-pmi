@@ -1,10 +1,12 @@
 "use client"
 
-import { useState, useCallback } from "react"
+import { useState, useCallback, useRef, useEffect } from "react"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
+import maplibregl from "maplibre-gl"
+import "maplibre-gl/dist/maplibre-gl.css"
 import {
   ArrowLeft,
   MapPin,
@@ -131,6 +133,27 @@ const REGIONS = {
   },
 }
 
+// Region center coordinates for map markers
+const REGION_COORDINATES: Record<string, { lat: number; lng: number }> = {
+  seoul: { lat: 37.5665, lng: 126.9780 },
+  gyeonggi: { lat: 37.4138, lng: 127.5183 },
+  incheon: { lat: 37.4563, lng: 126.7052 },
+  gangwon: { lat: 37.8228, lng: 128.1555 },
+  chungbuk: { lat: 36.8000, lng: 127.7000 },
+  chungnam: { lat: 36.5184, lng: 126.8000 },
+  daejeon: { lat: 36.3504, lng: 127.3845 },
+  sejong: { lat: 36.4800, lng: 127.2890 },
+  jeonbuk: { lat: 35.7175, lng: 127.1530 },
+  jeonnam: { lat: 34.8679, lng: 126.9910 },
+  gwangju: { lat: 35.1595, lng: 126.8526 },
+  gyeongbuk: { lat: 36.4919, lng: 128.8889 },
+  daegu: { lat: 35.8714, lng: 128.6014 },
+  gyeongnam: { lat: 35.4606, lng: 128.2132 },
+  ulsan: { lat: 35.5384, lng: 129.3114 },
+  busan: { lat: 35.1796, lng: 129.0756 },
+  jeju: { lat: 33.4996, lng: 126.5312 },
+}
+
 interface RegionData {
   id: string
   stores: number
@@ -223,17 +246,45 @@ interface KoreaMapProps {
   onStoreSelect?: (storeId: string, regionId: string) => void
 }
 
+// SVG viewBox bounds: 0,0 to 380,520
+// South Korea map bounds: [124.5, 33.0] to [131.0, 38.6]
+const SVG_VIEWBOX = { width: 380, height: 520 }
+const KOREA_BOUNDS = {
+  minLng: 124.5,
+  minLat: 33.0,
+  maxLng: 131.0,
+  maxLat: 38.6,
+  width: 131.0 - 124.5,
+  height: 38.6 - 33.0
+}
+
+// Convert SVG coordinates to lat/lng
+const svgToLatLng = (x: number, y: number): [number, number] => {
+  const lng = KOREA_BOUNDS.minLng + (x / SVG_VIEWBOX.width) * KOREA_BOUNDS.width
+  const lat = KOREA_BOUNDS.maxLat - (y / SVG_VIEWBOX.height) * KOREA_BOUNDS.height // SVG Y is top-down, lat is bottom-up
+  return [lng, lat]
+}
+
 export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
+  const mapContainerRef = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<maplibregl.Map | null>(null)
   const [hoveredRegion, setHoveredRegion] = useState<string | null>(null)
   const [selectedRegion, setSelectedRegion] = useState<string | null>(null)
   const [selectedStore, setSelectedStore] = useState<StoreData | null>(null)
+  const [mapBounds, setMapBounds] = useState<{ sw: [number, number], ne: [number, number] } | null>(null)
+  const [regionPaths, setRegionPaths] = useState<Record<string, { path: string, center: { x: number, y: number } }>>({})
 
   const getRegionColor = (regionId: string) => {
     const data = regionData[regionId]
     if (!data) return COLORS.muted
     
     if (selectedRegion === regionId) return COLORS.primary
-    if (hoveredRegion === regionId) return "#3b8c9e"
+    if (hoveredRegion === regionId) {
+      // Use status color with low opacity (0.1) when hovered
+      if (data.status === "critical") return `rgba(248, 113, 113, 0.5)` // COLORS.negative with alpha
+      if (data.status === "warning") return `rgba(250, 204, 21, 0.5)` // COLORS.warning with alpha
+      return `rgba(59, 140, 158, 0.8)` // Default hover color with alpha
+    }
     
     if (data.status === "critical") return COLORS.negative
     if (data.status === "warning") return COLORS.warning
@@ -272,7 +323,142 @@ export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
 
   const currentRegion = selectedRegion ? REGIONS[selectedRegion as keyof typeof REGIONS] : null
   const currentRegionData = selectedRegion ? regionData[selectedRegion] : null
-  const currentStores = selectedRegion ? storesByRegion[selectedRegion] || [] : []
+  const currentStores: StoreData[] = selectedRegion ? (storesByRegion[selectedRegion] || []) : []
+
+  // Initialize map as background
+  useEffect(() => {
+    if (!mapContainerRef.current || mapRef.current) return
+
+    const map = new maplibregl.Map({
+      container: mapContainerRef.current,
+      style: {
+        version: 8,
+        sources: {
+          "raster-tiles": {
+            type: "raster",
+            tiles: [
+              "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+            ],
+            tileSize: 256,
+            attribution: "© OpenStreetMap contributors"
+          }
+        },
+        layers: [
+          {
+            id: "simple-tiles",
+            type: "raster",
+            source: "raster-tiles",
+            minzoom: 0,
+            maxzoom: 22
+          }
+        ]
+      },
+      center: [127.5, 36.5], // South Korea center
+      zoom: 7,
+      pitch: 0,
+      bearing: 0,
+      attributionControl: false // Disable default attribution
+    })
+
+    // Disable zoom and pan controls
+    map.scrollZoom.disable()
+    map.doubleClickZoom.disable()
+    map.boxZoom.disable()
+    map.dragPan.disable()
+    map.dragRotate.disable()
+    map.keyboard.disable()
+
+    const updateBounds = () => {
+      if (mapRef.current && mapContainerRef.current) {
+        const bounds = mapRef.current.getBounds()
+        const currentBounds = {
+          sw: [bounds.getWest(), bounds.getSouth()] as [number, number],
+          ne: [bounds.getEast(), bounds.getNorth()] as [number, number]
+        }
+        setMapBounds(currentBounds)
+        
+        // Generate SVG paths from actual map coordinates
+        try {
+          const newPaths: Record<string, { path: string, center: { x: number, y: number } }> = {}
+          
+          const map = mapRef.current
+          if (!map) return
+          
+          Object.entries(REGION_COORDINATES).forEach(([regionId, coords]) => {
+            const data = regionData[regionId]
+            if (!data) return
+            
+            // Get pixel coordinates for region center
+            const centerPixel = map.project([coords.lng, coords.lat])
+            
+            // Create a hexagon around the center point
+            // Size based on store count (larger regions = more stores)
+            const baseRadius = 30
+            const radiusMultiplier = Math.max(0.6, Math.min(1.5, data.stores / 200))
+            const radius = baseRadius * radiusMultiplier
+            const sides = 6
+            
+            // Generate hexagon points
+            const points: string[] = []
+            for (let i = 0; i < sides; i++) {
+              const angle = (i * 360) / sides - 90 // Start from top
+              const rad = (angle * Math.PI) / 180
+              const x = centerPixel.x + radius * Math.cos(rad)
+              const y = centerPixel.y + radius * Math.sin(rad)
+              points.push(`${i === 0 ? 'M' : 'L'} ${x} ${y}`)
+            }
+            points.push('Z')
+            
+            newPaths[regionId] = {
+              path: points.join(' '),
+              center: { x: centerPixel.x, y: centerPixel.y }
+            }
+          })
+          
+          setRegionPaths(newPaths)
+        } catch (error) {
+          console.error("Error generating region paths:", error)
+        }
+      }
+    }
+
+    map.on("load", () => {
+      map.setPaintProperty("simple-tiles", "raster-opacity", 0.7)
+      // Fit map to South Korea bounds
+      const bounds: [[number, number], [number, number]] = [
+        [KOREA_BOUNDS.minLng, KOREA_BOUNDS.minLat], // Southwest corner
+        [KOREA_BOUNDS.maxLng, KOREA_BOUNDS.maxLat]  // Northeast corner
+      ]
+      map.fitBounds(bounds, {
+        padding: { top: 20, bottom: 20, left: 20, right: 20 },
+        duration: 0
+      })
+      
+      // Update bounds immediately and after a short delay to ensure fitBounds completed
+      updateBounds()
+      setTimeout(() => {
+        updateBounds()
+      }, 50)
+    })
+    
+    // Also update on idle to catch any delayed updates
+    map.once("idle", () => {
+      updateBounds()
+    })
+
+    // Update bounds on move/zoom
+    map.on("moveend", updateBounds)
+    map.on("zoomend", updateBounds)
+
+    mapRef.current = map
+
+    return () => {
+      map.off("moveend", updateBounds)
+      map.off("zoomend", updateBounds)
+      map.remove()
+      mapRef.current = null
+    }
+  }, [])
 
   return (
     <Card className="bg-card border-border">
@@ -322,48 +508,61 @@ export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
         {!selectedRegion ? (
           // National Map View
           <div className="flex gap-4">
-            <div className="flex-1">
-              <svg
-                viewBox="0 0 380 520"
-                className="w-full max-h-[320px]"
-                style={{ background: COLORS.background }}
-                preserveAspectRatio="xMidYMid meet"
-              >
-                {/* Render regions */}
-                {Object.entries(REGIONS).map(([id, region]) => (
-                  <g key={id}>
-                    <path
-                      d={region.path}
-                      fill={getRegionColor(id)}
-                      stroke="#333"
-                      strokeWidth={selectedRegion === id ? 2 : 1}
-                      className="cursor-pointer transition-all duration-200"
-                      onMouseEnter={() => setHoveredRegion(id)}
-                      onMouseLeave={() => setHoveredRegion(null)}
-                      onClick={() => handleRegionClick(id)}
-                      onDoubleClick={() => handleRegionDoubleClick(id)}
-                    />
-                    {/* Store count indicator */}
-                    {regionData[id] && (
-                      <g
-                        transform={`translate(${region.center.x}, ${region.center.y})`}
-                        className="pointer-events-none"
-                      >
-                        <circle r="12" fill="#1a1a1a" opacity="0.8" />
-                        <text
-                          textAnchor="middle"
-                          dy="4"
-                          fill="#e5e5e5"
-                          fontSize="8"
-                          fontWeight="600"
+            <div className="flex-1 relative">
+              {/* Map background */}
+              {!selectedStore && (
+              <div 
+                ref={mapContainerRef}
+                className="w-full h-[520px] rounded-lg overflow-hidden cursor-default"
+              />)}
+              {/* SVG overlay on top of map */}
+              {Object.keys(regionPaths).length > 0 && (
+                <svg
+                  className="absolute inset-0 w-full h-full pointer-events-none"
+                  style={{ 
+                    background: "transparent"
+                  }}
+                  preserveAspectRatio="none"
+                >
+                  {/* Render regions */}
+                  {Object.entries(regionPaths).map(([id, pathData]) => {
+                    const data = regionData[id]
+                    if (!data) return null
+                    
+                    return (
+                      <g key={id} className="pointer-events-auto">
+                        <path
+                          d={pathData.path}
+                          fill={getRegionColor(id)}
+                          stroke="#333"
+                          strokeWidth={selectedRegion === id ? 2 : 1}
+                          className="cursor-pointer transition-all duration-200"
+                          onMouseEnter={() => setHoveredRegion(id)}
+                          onMouseLeave={() => setHoveredRegion(null)}
+                          onClick={() => handleRegionClick(id)}
+                          onDoubleClick={() => handleRegionDoubleClick(id)}
+                        />
+                        {/* Store count indicator */}
+                        <g
+                          transform={`translate(${pathData.center.x}, ${pathData.center.y})`}
+                          className="pointer-events-none"
                         >
-                          {regionData[id].stores}
-                        </text>
+                          <circle r="12" fill="#1a1a1a" opacity="0.8" />
+                          <text
+                            textAnchor="middle"
+                            dy="4"
+                            fill="#e5e5e5"
+                            fontSize="10"
+                            fontWeight="600"
+                          >
+                            {data.stores}
+                          </text>
+                        </g>
                       </g>
-                    )}
-                  </g>
-                ))}
-              </svg>
+                    )
+                  })}
+                </svg>
+              )}
             </div>
             
             {/* Region Info Panel */}
@@ -407,7 +606,7 @@ export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
           <StoreDetailPanel store={selectedStore} />
         ) : (
           // Region Drill-down View
-          <div className="space-y-4">
+          <div className="space-y-4 h-[520px]">
             {/* Region KPIs */}
             <div className="grid grid-cols-4 gap-3">
               <div className="bg-secondary/50 rounded-lg p-3">
@@ -450,13 +649,15 @@ export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
               <div className="text-xs text-muted-foreground uppercase tracking-wider mb-2">
                 Stores in {currentRegion?.name}
               </div>
-              <div className="space-y-1 max-h-[280px] overflow-y-auto">
-                {currentStores.map((store) => (
+              <div className="space-y-1 max-h-[410px] overflow-y-auto">
+                {currentStores.map((store: StoreData) => {
+                  const isSelected = selectedStore !== null && (selectedStore as StoreData).id === store.id
+                  return (
                   <div
                     key={store.id}
                     className={cn(
                       "flex items-center justify-between p-3 rounded-lg cursor-pointer transition-colors",
-                      selectedStore?.id === store.id
+                      isSelected
                         ? "bg-[#22d3ee]/20 border border-[#22d3ee]/40"
                         : "bg-secondary/30 hover:bg-secondary/50"
                     )}
@@ -487,7 +688,8 @@ export function KoreaMap({ onRegionSelect, onStoreSelect }: KoreaMapProps) {
                       </div>
                     </div>
                   </div>
-                ))}
+                  )
+                })}
               </div>
             </div>
           </div>
@@ -547,7 +749,7 @@ function RegionInfoPanel({ regionId }: { regionId: string }) {
 
 function StoreDetailPanel({ store }: { store: StoreData }) {
   return (
-    <div className="space-y-4">
+    <div className="space-y-4 h-[520px]">
       {/* Store Status Header */}
       <div className="flex items-center gap-3">
         <div className={cn(
