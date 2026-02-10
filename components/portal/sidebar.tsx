@@ -129,7 +129,7 @@ export function PortalSidebar() {
             className="rounded"
           />
           <div>
-            <h1 className="text-sm font-semibold text-sidebar-foreground">Cleantopia</h1>
+            <h1 className="text-sm font-semibold text-sidebar-foreground">클린토피아</h1>
             <p className="text-xs text-muted-foreground">PwC Maester</p>
           </div>
         </Link>
